@@ -1,0 +1,87 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Azure/enterprise-azure-policy-as-code/main/Schemas/policy-set-definition-schema.json",
+  "name": "platform-baseline",
+  "properties": {
+    "displayName": "Platform Baseline Policy Initiative",
+    "description": "Enforces governance, compliance, and monitoring guardrails across the platform management group hierarchy. Targets: require-tags, allowed-locations, require-diagnostics-key-services.",
+    "metadata": {
+      "category": "General",
+      "version": "1.0.0",
+      "owner": "platform-team"
+    },
+    "parameters": {
+      "allowedLocations": {
+        "type": "Array",
+        "metadata": {
+          "displayName": "Allowed Locations",
+          "description": "The list of Azure regions that resources are permitted to deploy into."
+        },
+        "defaultValue": ["uksouth", "ukwest", "northeurope", "westeurope"]
+      },
+      "tagName1": {
+        "type": "String",
+        "defaultValue": "environment",
+        "metadata": {
+          "displayName": "First Required Tag Key"
+        }
+      },
+      "tagName2": {
+        "type": "String",
+        "defaultValue": "costCenter",
+        "metadata": {
+          "displayName": "Second Required Tag Key"
+        }
+      },
+      "taggingEffect": {
+        "type": "String",
+        "defaultValue": "deny",
+        "allowedValues": ["audit", "deny", "disabled"],
+        "metadata": {
+          "displayName": "Tagging Policy Effect"
+        }
+      },
+      "diagnosticsEffect": {
+        "type": "String",
+        "defaultValue": "AuditIfNotExists",
+        "allowedValues": ["AuditIfNotExists", "Disabled"],
+        "metadata": {
+          "displayName": "Diagnostics Policy Effect"
+        }
+      },
+      "logAnalyticsWorkspaceId": {
+        "type": "String",
+        "metadata": {
+          "displayName": "Log Analytics Workspace Resource ID",
+          "description": "The full resource ID of the central Log Analytics workspace."
+        }
+      }
+    },
+    "policyDefinitions": [
+      {
+        "policyDefinitionReferenceId": "require-tags",
+        "policyDefinitionName": "require-environment-cost-tags",
+        "parameters": {
+          "tagName1": { "value": "[parameters('tagName1')]" },
+          "tagName2": { "value": "[parameters('tagName2')]" },
+          "effect":   { "value": "[parameters('taggingEffect')]" }
+        }
+      },
+      {
+        "policyDefinitionReferenceId": "allowed-locations",
+        "policyDefinitionName": "allowed-azure-locations",
+        "parameters": {
+          "allowedLocations": { "value": "[parameters('allowedLocations')]" },
+          "effect":            { "value": "deny" }
+        }
+      },
+      {
+        "policyDefinitionReferenceId": "require-diagnostics-key-services",
+        "policyDefinitionName": "require-diagnostics-keyvault",
+        "parameters": {
+          "logAnalyticsWorkspaceId": { "value": "[parameters('logAnalyticsWorkspaceId')]" },
+          "effect":                   { "value": "[parameters('diagnosticsEffect')]" }
+        }
+      }
+    ]
+  }
+}

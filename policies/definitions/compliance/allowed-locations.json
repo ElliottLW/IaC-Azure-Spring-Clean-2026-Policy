@@ -1,0 +1,52 @@
+{
+  "policyRule": {
+    "if": {
+      "allOf": [
+        {
+          "field": "location",
+          "notIn": "[parameters('allowedLocations')]"
+        },
+        {
+          "field": "location",
+          "notEquals": "global"
+        },
+        {
+          "field": "type",
+          "notEquals": "Microsoft.AzureActiveDirectory/b2cDirectories"
+        }
+      ]
+    },
+    "then": {
+      "effect": "[parameters('effect')]"
+    }
+  },
+  "parameters": {
+    "allowedLocations": {
+      "type": "Array",
+      "metadata": {
+        "displayName": "Allowed Locations",
+        "description": "The list of Azure regions that resources are permitted to deploy into.",
+        "strongType": "location"
+      },
+      "defaultValue": [
+        "uksouth",
+        "ukwest",
+        "northeurope",
+        "westeurope"
+      ]
+    },
+    "effect": {
+      "type": "String",
+      "defaultValue": "deny",
+      "allowedValues": [
+        "audit",
+        "deny",
+        "disabled"
+      ],
+      "metadata": {
+        "displayName": "Effect",
+        "description": "The policy effect: 'audit' to log non-compliance, 'deny' to block deployment, 'disabled' to turn off."
+      }
+    }
+  }
+}

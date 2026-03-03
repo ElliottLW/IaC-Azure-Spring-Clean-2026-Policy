@@ -1,0 +1,14 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# terraform.tfvars.example  –  Production
+#
+# Copy to terraform.tfvars (git-ignored) and fill in your real values.
+# In CI/CD, inject these as TF_VAR_* environment variables or a GitHub secret.
+# ──────────────────────────────────────────────────────────────────────────────
+
+platform_mg_name      = "mg-platform"
+landing_zones_mg_name = "mg-landing-zones"
+
+# Production typically restricts to primary regions only.
+allowed_locations = ["uksouth", "ukwest"]
+
+log_analytics_workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-monitor-prod/providers/Microsoft.OperationalInsights/workspaces/law-central-prod"

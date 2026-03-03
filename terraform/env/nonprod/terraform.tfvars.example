@@ -1,0 +1,19 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# terraform.tfvars.example  –  Non-Production
+#
+# Copy to terraform.tfvars (git-ignored) and fill in your real values.
+# In CI/CD, inject these as TF_VAR_* environment variables or a GitHub secret.
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Management group names (not display names – check in the Azure Portal under
+# Management Groups or run: az account management-group list)
+platform_mg_name      = "mg-platform"
+landing_zones_mg_name = "mg-landing-zones"
+
+# Regions allowed for resource deployment in this environment.
+allowed_locations = ["uksouth", "ukwest", "northeurope", "westeurope"]
+
+# Full resource ID of your central Log Analytics workspace.
+# Get it with: az monitor log-analytics workspace show \
+#   --resource-group <rg> --workspace-name <name> --query id -o tsv
+log_analytics_workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-monitor-nonprod/providers/Microsoft.OperationalInsights/workspaces/law-central-nonprod"

@@ -1,0 +1,50 @@
+{
+  "policyRule": {
+    "if": {
+      "anyOf": [
+        {
+          "field": "[concat('tags[', parameters('tagName1'), ']')]",
+          "exists": "false"
+        },
+        {
+          "field": "[concat('tags[', parameters('tagName2'), ']')]",
+          "exists": "false"
+        }
+      ]
+    },
+    "then": {
+      "effect": "[parameters('effect')]"
+    }
+  },
+  "parameters": {
+    "tagName1": {
+      "type": "String",
+      "defaultValue": "environment",
+      "metadata": {
+        "displayName": "First Required Tag Name",
+        "description": "Name of the first required tag key (e.g. 'environment')."
+      }
+    },
+    "tagName2": {
+      "type": "String",
+      "defaultValue": "costCenter",
+      "metadata": {
+        "displayName": "Second Required Tag Name",
+        "description": "Name of the second required tag key (e.g. 'costCenter')."
+      }
+    },
+    "effect": {
+      "type": "String",
+      "defaultValue": "deny",
+      "allowedValues": [
+        "audit",
+        "deny",
+        "disabled"
+      ],
+      "metadata": {
+        "displayName": "Effect",
+        "description": "The policy effect: 'audit' to log non-compliance, 'deny' to block deployment, 'disabled' to turn off."
+      }
+    }
+  }
+}

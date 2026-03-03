@@ -1,0 +1,65 @@
+{
+  "policyRule": {
+    "if": {
+      "field": "type",
+      "in": "[parameters('targetResourceTypes')]"
+    },
+    "then": {
+      "effect": "[parameters('effect')]",
+      "details": {
+        "type": "Microsoft.Insights/diagnosticSettings",
+        "existenceCondition": {
+          "allOf": [
+            {
+              "field": "Microsoft.Insights/diagnosticSettings/workspaceId",
+              "equals": "[parameters('logAnalyticsWorkspaceId')]"
+            },
+            {
+              "count": {
+                "field": "Microsoft.Insights/diagnosticSettings/logs[*]",
+                "where": {
+                  "field": "Microsoft.Insights/diagnosticSettings/logs[*].enabled",
+                  "equals": "true"
+                }
+              },
+              "greaterOrEquals": 1
+            }
+          ]
+        }
+      }
+    }
+  },
+  "parameters": {
+    "logAnalyticsWorkspaceId": {
+      "type": "String",
+      "metadata": {
+        "displayName": "Log Analytics Workspace Resource ID",
+        "description": "The full resource ID of the central Log Analytics workspace that diagnostic logs must be sent to.",
+        "strongType": "omsWorkspace"
+      }
+    },
+    "targetResourceTypes": {
+      "type": "Array",
+      "defaultValue": [
+        "Microsoft.KeyVault/vaults",
+        "Microsoft.Storage/storageAccounts"
+      ],
+      "metadata": {
+        "displayName": "Target Resource Types",
+        "description": "The list of Azure resource types to audit for diagnostic settings compliance."
+      }
+    },
+    "effect": {
+      "type": "String",
+      "defaultValue": "AuditIfNotExists",
+      "allowedValues": [
+        "AuditIfNotExists",
+        "Disabled"
+      ],
+      "metadata": {
+        "displayName": "Effect",
+        "description": "'AuditIfNotExists' raises a compliance finding; 'Disabled' turns the policy off."
+      }
+    }
+  }
+}

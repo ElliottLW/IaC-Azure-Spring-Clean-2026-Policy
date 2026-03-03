@@ -1,0 +1,38 @@
+# ── Terraform working directories ─────────────────────────────────────────────
+.terraform/
+
+# .terraform.lock.hcl is intentionally NOT listed here.
+# HashiCorp recommends committing it so provider versions are pinned
+# for all contributors and CI runs.
+# See: https://developer.hashicorp.com/terraform/language/files/dependency-lock
+
+# Terraform plan files (contain resolved secrets; never commit)
+*.tfplan
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+
+# Variable files with real values (use *.tfvars.example for safe templates)
+terraform.tfvars
+*.auto.tfvars
+
+# Crash log
+crash.log
+crash.*.log
+
+# ── OS / editor noise ─────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# ── IDE / tooling ─────────────────────────────────────────────────────────────
+.vscode
+.idea/
+*.iml
+
+# ── Local overrides ───────────────────────────────────────────────────────────
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
