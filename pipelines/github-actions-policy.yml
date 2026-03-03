@@ -1,0 +1,292 @@
+# Azure Policy – GitHub Actions Pipeline
+#
+# Copy or symlink this file to .github/workflows/policy.yml to activate it.
+#
+# Required GitHub repository secrets:
+#   AZURE_CLIENT_ID        – App Registration client ID (federated credential per environment)
+#   AZURE_TENANT_ID        – Azure AD tenant ID
+#   AZURE_SUBSCRIPTION_ID  – Target subscription ID
+#
+# Required GitHub repository secrets (per environment – nonprod / prod):
+#   NONPROD_LOG_ANALYTICS_ID  – Full resource ID of the nonprod Log Analytics workspace
+#   PROD_LOG_ANALYTICS_ID     – Full resource ID of the prod Log Analytics workspace
+#
+# Required GitHub repository variables:
+#   BACKEND_RESOURCE_GROUP    – Resource group containing the Terraform state storage account
+#   BACKEND_STORAGE_ACCOUNT   – Storage account name for Terraform state
+#   BACKEND_CONTAINER         – Blob container name for Terraform state
+#
+# GitHub Environments required:
+#   nonprod  – no approval gate
+#   prod     – add a required reviewer approval gate in Settings → Environments
+
+name: Azure Policy
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  id-token: write   # required for OIDC
+  contents: read
+  pull-requests: write  # required to post plan comments
+
+env:
+  TF_VERSION: "1.5.7"
+  ARM_USE_OIDC: "true"
+
+jobs:
+  # ── Lint & validate ─────────────────────────────────────────────────────────
+  lint-validate:
+    name: Lint & Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform fmt check
+        run: terraform fmt -check -recursive terraform/
+
+      - name: Azure login (nonprod – read-only for validate)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform init – nonprod (local backend for validate)
+        working-directory: terraform/env/nonprod
+        run: terraform init -backend=false
+
+      - name: Terraform validate – nonprod
+        working-directory: terraform/env/nonprod
+        run: terraform validate
+
+      - name: Terraform init – prod (local backend for validate)
+        working-directory: terraform/env/prod
+        run: terraform init -backend=false
+
+      - name: Terraform validate – prod
+        working-directory: terraform/env/prod
+        run: terraform validate
+
+  # ── Plan nonprod ─────────────────────────────────────────────────────────────
+  plan-nonprod:
+    name: Plan – nonprod
+    runs-on: ubuntu-latest
+    needs: lint-validate
+    environment: nonprod
+    env:
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform init – nonprod
+        working-directory: terraform/env/nonprod
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.BACKEND_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ vars.BACKEND_STORAGE_ACCOUNT }}" \
+            -backend-config="container_name=${{ vars.BACKEND_CONTAINER }}" \
+            -backend-config="key=policy/nonprod.tfstate"
+
+      - name: Terraform plan – nonprod
+        id: plan
+        working-directory: terraform/env/nonprod
+        run: |
+          terraform plan \
+            -var="log_analytics_workspace_id=${{ secrets.NONPROD_LOG_ANALYTICS_ID }}" \
+            -var-file=terraform.tfvars.example \
+            -out=tfplan \
+            -no-color 2>&1 | tee plan_output.txt
+        continue-on-error: true
+
+      - name: Post plan as PR comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('terraform/env/nonprod/plan_output.txt', 'utf8');
+            const truncated = plan.length > 60000 ? plan.substring(0, 60000) + '\n\n... (truncated)' : plan;
+            const body = `## Terraform Plan – nonprod\n\`\`\`\n${truncated}\n\`\`\``;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });
+
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nonprod-tfplan
+          path: terraform/env/nonprod/tfplan
+          retention-days: 1
+
+      - name: Fail if plan failed
+        if: steps.plan.outcome == 'failure'
+        run: exit 1
+
+  # ── Apply nonprod (main only) ─────────────────────────────────────────────────
+  apply-nonprod:
+    name: Apply – nonprod
+    runs-on: ubuntu-latest
+    needs: plan-nonprod
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: nonprod
+    env:
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform init – nonprod
+        working-directory: terraform/env/nonprod
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.BACKEND_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ vars.BACKEND_STORAGE_ACCOUNT }}" \
+            -backend-config="container_name=${{ vars.BACKEND_CONTAINER }}" \
+            -backend-config="key=policy/nonprod.tfstate"
+
+      - name: Download plan artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: nonprod-tfplan
+          path: terraform/env/nonprod
+
+      - name: Terraform apply – nonprod
+        working-directory: terraform/env/nonprod
+        run: terraform apply -auto-approve tfplan
+
+  # ── Plan prod (main only) ─────────────────────────────────────────────────────
+  plan-prod:
+    name: Plan – prod
+    runs-on: ubuntu-latest
+    needs: apply-nonprod
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: prod
+    env:
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform init – prod
+        working-directory: terraform/env/prod
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.BACKEND_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ vars.BACKEND_STORAGE_ACCOUNT }}" \
+            -backend-config="container_name=${{ vars.BACKEND_CONTAINER }}" \
+            -backend-config="key=policy/prod.tfstate"
+
+      - name: Terraform plan – prod
+        working-directory: terraform/env/prod
+        run: |
+          terraform plan \
+            -var="log_analytics_workspace_id=${{ secrets.PROD_LOG_ANALYTICS_ID }}" \
+            -var-file=terraform.tfvars.example \
+            -out=tfplan \
+            -no-color
+
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-tfplan
+          path: terraform/env/prod/tfplan
+          retention-days: 1
+
+  # ── Apply prod (main only, manual approval gate on environment) ───────────────
+  apply-prod:
+    name: Apply – prod
+    runs-on: ubuntu-latest
+    needs: plan-prod
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: prod   # approval gate configured in Settings → Environments → prod
+    env:
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform init – prod
+        working-directory: terraform/env/prod
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.BACKEND_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ vars.BACKEND_STORAGE_ACCOUNT }}" \
+            -backend-config="container_name=${{ vars.BACKEND_CONTAINER }}" \
+            -backend-config="key=policy/prod.tfstate"
+
+      - name: Download plan artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: prod-tfplan
+          path: terraform/env/prod
+
+      - name: Terraform apply – prod
+        working-directory: terraform/env/prod
+        run: terraform apply -auto-approve tfplan

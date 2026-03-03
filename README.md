@@ -34,6 +34,7 @@ The framework has been live-deployed and validated against a real Azure tenant (
     - [`policy_assignment`](#policy_assignment)
   - [Adding a new policy](#adding-a-new-policy)
   - [Cleanup](#cleanup)
+  - [CI/CD](#cicd)
   - [Frequently asked questions](#frequently-asked-questions)
   - [Contributing](#contributing)
 
@@ -97,6 +98,9 @@ This lines up with [Azure Landing Zones (ALZ)](https://learn.microsoft.com/en-us
 │           ├── main.tf
 │           ├── variables.tf
 │           └── terraform.tfvars.example
+└── pipelines/
+    ├── github-actions-policy.yml
+    └── azure-devops-policy.yml
 ```
 
 **Key ideas:**
@@ -108,6 +112,7 @@ This lines up with [Azure Landing Zones (ALZ)](https://learn.microsoft.com/en-us
 | `env/nonprod` creates definitions | One state file owns the shared artefacts |
 | `env/prod` uses `data` sources | Prod state is small and can't accidentally delete definitions |
 | `enforce = false` in nonprod | Audit-first: see compliance state before blocking |
+| OIDC auth in CI | No stored secrets; works with both GitHub Actions and Azure DevOps |
 
 ---
 
@@ -264,7 +269,7 @@ terraform plan  -var-file=terraform.tfvars -out=tfplan
 terraform apply tfplan
 ```
 
-> **Remote backend**: the `main.tf` files ship without a backend block so `terraform init` defaults to local state — ideal for first-time testing. To use Azure Blob Storage, add a `backend "azurerm" {}` block to the relevant `main.tf` and run `terraform init -backend-config=...`.
+> **Remote backend**: the `main.tf` files ship without a backend block so `terraform init` defaults to local state — ideal for first-time testing. To use Azure Blob Storage, add a `backend "azurerm" {}` block to the relevant `main.tf` and run `terraform init -backend-config=...`. The CI/CD pipelines pass backend config via environment variables and `-backend-config` flags so no changes to the HCL are needed in CI.
 
 ### 6. Review compliance, then deploy prod
 
@@ -476,7 +481,7 @@ Outputs: `id`, `name`, `identity_principal_id`.
     }
     ```
 
-4. **Open a PR** — run `terraform fmt -recursive terraform/` and `terraform validate` locally before pushing.
+4. **Open a PR** — the pipeline runs `fmt`, `validate`, and `plan` automatically and posts the plan as a PR comment.
 
 ---
 
@@ -506,6 +511,35 @@ az account management-group delete --name mg-platform
 
 ---
 
+## CI/CD
+
+Two pipeline files are provided in `pipelines/`. Both follow the same stage progression:
+
+```
+Lint & Validate → Plan (nonprod) → Apply (nonprod) → Plan (prod) → Apply (prod)
+```
+
+- **PR / branch builds**: run Lint & Validate + Plan (nonprod) only. The plan output is posted as a PR comment (GitHub Actions) or published as a pipeline artifact (Azure DevOps).
+- **Merge to `main`**: runs the full sequence. Prod apply requires a manual approval gate.
+
+### GitHub Actions setup
+
+1. Create a **federated credential** on your App Registration for each GitHub environment (`nonprod`, `prod`).
+2. Add repository secrets: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`.
+3. Add per-environment secrets: `NONPROD_LOG_ANALYTICS_ID`, `PROD_LOG_ANALYTICS_ID`.
+4. Add repository variables: `BACKEND_RESOURCE_GROUP`, `BACKEND_STORAGE_ACCOUNT`, `BACKEND_CONTAINER`.
+5. Create two GitHub Environments (`nonprod`, `prod`) — add a required reviewer approval check to `prod`.
+6. Copy or symlink `pipelines/github-actions-policy.yml` to `.github/workflows/policy.yml` to activate it.
+
+### Azure DevOps setup
+
+1. Create a service connection named `azure-policy-sc` using **Workload Identity Federation** (Project Settings → Service connections). Update the `azureServiceConnection` variable at the top of the pipeline file if you use a different name.
+2. Create two variable groups in Library: `policy-nonprod-vars` and `policy-prod-vars` (see the comment header in the pipeline file for required keys).
+3. Create two Environments in Pipelines → Environments: `nonprod` and `prod`. Add a required approval check to `prod`.
+4. Import the pipeline from `pipelines/azure-devops-policy.yml`.
+
+---
+
 ## Frequently asked questions
 
 **Q: Why are policy definitions created in nonprod rather than a separate "policy-defs" workspace?**
@@ -532,4 +566,4 @@ The `policy_assignment` module currently wraps `azurerm_management_group_policy_
 2. Add your policy JSON under `policies/definitions/<category>/`.
 3. Wire it up in a module call in the relevant env.
 4. Run `terraform fmt -recursive terraform/` before pushing.
-5. Open a PR.
+5. Open a PR — the pipeline will run `fmt`, `validate`, and `plan` automatically.

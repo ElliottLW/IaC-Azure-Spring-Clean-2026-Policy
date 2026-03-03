@@ -1,0 +1,365 @@
+# Azure Policy – Azure DevOps Pipeline
+#
+# Import this file into your Azure DevOps project via Pipelines → New pipeline → Azure Repos Git → Existing YAML file.
+#
+# Pre-requisites
+# ──────────────
+# 1. Service connection
+#    Create a service connection named "azure-policy-sc" using Workload Identity Federation
+#    (Project Settings → Service connections → New → Azure Resource Manager → Workload Identity Federation).
+#    Update the azureServiceConnection variable below if you use a different name.
+#
+# 2. Variable groups (Pipelines → Library → Variable groups)
+#    policy-nonprod-vars:
+#      PLATFORM_MG_NAME              – e.g. mg-platform
+#      LANDING_ZONES_MG_NAME         – e.g. mg-landing-zones
+#      ALLOWED_LOCATIONS             – e.g. ["uksouth","ukwest","northeurope","westeurope"]
+#      LOG_ANALYTICS_WORKSPACE_ID    – full resource ID of the nonprod Log Analytics workspace
+#      BACKEND_RESOURCE_GROUP
+#      BACKEND_STORAGE_ACCOUNT
+#      BACKEND_CONTAINER
+#
+#    policy-prod-vars:
+#      PLATFORM_MG_NAME
+#      LANDING_ZONES_MG_NAME
+#      ALLOWED_LOCATIONS
+#      LOG_ANALYTICS_WORKSPACE_ID    – full resource ID of the prod Log Analytics workspace
+#      BACKEND_RESOURCE_GROUP
+#      BACKEND_STORAGE_ACCOUNT
+#      BACKEND_CONTAINER
+#
+# 3. Environments (Pipelines → Environments)
+#    Create two environments: "nonprod" and "prod".
+#    Add a required approval check to "prod" (Environments → prod → Approvals and checks → Approvals).
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+variables:
+  azureServiceConnection: "azure-policy-sc"
+  tfVersion: "1.5.7"
+  System.Debug: false
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+
+  # ── Lint & validate ─────────────────────────────────────────────────────────
+  - stage: LintValidate
+    displayName: Lint & Validate
+    jobs:
+      - job: LintValidate
+        displayName: fmt check + validate
+        steps:
+          - task: TerraformInstaller@1
+            displayName: Install Terraform ${{ variables.tfVersion }}
+            inputs:
+              terraformVersion: $(tfVersion)
+
+          - script: terraform fmt -check -recursive terraform/
+            displayName: Terraform fmt check
+
+          - task: AzureCLI@2
+            displayName: Terraform validate – nonprod
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                cd terraform/env/nonprod
+                terraform init -backend=false
+                terraform validate
+
+          - task: AzureCLI@2
+            displayName: Terraform validate – prod
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                cd terraform/env/prod
+                terraform init -backend=false
+                terraform validate
+
+  # ── Plan nonprod ─────────────────────────────────────────────────────────────
+  - stage: PlanNonprod
+    displayName: Plan – nonprod
+    dependsOn: LintValidate
+    variables:
+      - group: policy-nonprod-vars
+    jobs:
+      - deployment: PlanNonprod
+        displayName: Terraform plan
+        environment: nonprod
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: TerraformInstaller@1
+                  displayName: Install Terraform
+                  inputs:
+                    terraformVersion: $(tfVersion)
+
+                - task: AzureCLI@2
+                  displayName: Terraform init
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cd terraform/env/nonprod
+                      terraform init \
+                        -backend-config="resource_group_name=$(BACKEND_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(BACKEND_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(BACKEND_CONTAINER)" \
+                        -backend-config="key=policy/nonprod.tfstate"
+
+                - task: AzureCLI@2
+                  displayName: Terraform plan
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cd terraform/env/nonprod
+                      terraform plan \
+                        -var="log_analytics_workspace_id=$(LOG_ANALYTICS_WORKSPACE_ID)" \
+                        -var="platform_mg_name=$(PLATFORM_MG_NAME)" \
+                        -var="landing_zones_mg_name=$(LANDING_ZONES_MG_NAME)" \
+                        -out=tfplan \
+                        -no-color 2>&1 | tee $(Build.ArtifactStagingDirectory)/nonprod-plan.txt
+
+                - publish: $(Build.ArtifactStagingDirectory)/nonprod-plan.txt
+                  artifact: nonprod-plan-txt
+                  displayName: Publish plan output
+
+                - task: CopyFiles@2
+                  displayName: Stage tfplan
+                  inputs:
+                    sourceFolder: terraform/env/nonprod
+                    contents: tfplan
+                    targetFolder: $(Build.ArtifactStagingDirectory)/nonprod
+
+                - publish: $(Build.ArtifactStagingDirectory)/nonprod
+                  artifact: nonprod-tfplan
+                  displayName: Publish tfplan
+
+  # ── Apply nonprod (main only) ─────────────────────────────────────────────────
+  - stage: ApplyNonprod
+    displayName: Apply – nonprod
+    dependsOn: PlanNonprod
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      - group: policy-nonprod-vars
+    jobs:
+      - deployment: ApplyNonprod
+        displayName: Terraform apply
+        environment: nonprod
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: TerraformInstaller@1
+                  displayName: Install Terraform
+                  inputs:
+                    terraformVersion: $(tfVersion)
+
+                - download: current
+                  artifact: nonprod-tfplan
+
+                - task: AzureCLI@2
+                  displayName: Terraform init
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cd terraform/env/nonprod
+                      terraform init \
+                        -backend-config="resource_group_name=$(BACKEND_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(BACKEND_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(BACKEND_CONTAINER)" \
+                        -backend-config="key=policy/nonprod.tfstate"
+
+                - task: AzureCLI@2
+                  displayName: Terraform apply
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cp $(Pipeline.Workspace)/nonprod-tfplan/tfplan terraform/env/nonprod/tfplan
+                      cd terraform/env/nonprod
+                      terraform apply -auto-approve tfplan
+
+  # ── Plan prod (main only) ─────────────────────────────────────────────────────
+  - stage: PlanProd
+    displayName: Plan – prod
+    dependsOn: ApplyNonprod
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      - group: policy-prod-vars
+    jobs:
+      - deployment: PlanProd
+        displayName: Terraform plan
+        environment: prod
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: TerraformInstaller@1
+                  displayName: Install Terraform
+                  inputs:
+                    terraformVersion: $(tfVersion)
+
+                - task: AzureCLI@2
+                  displayName: Terraform init
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cd terraform/env/prod
+                      terraform init \
+                        -backend-config="resource_group_name=$(BACKEND_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(BACKEND_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(BACKEND_CONTAINER)" \
+                        -backend-config="key=policy/prod.tfstate"
+
+                - task: AzureCLI@2
+                  displayName: Terraform plan
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cd terraform/env/prod
+                      terraform plan \
+                        -var="log_analytics_workspace_id=$(LOG_ANALYTICS_WORKSPACE_ID)" \
+                        -var="platform_mg_name=$(PLATFORM_MG_NAME)" \
+                        -var="landing_zones_mg_name=$(LANDING_ZONES_MG_NAME)" \
+                        -out=tfplan \
+                        -no-color
+
+                - task: CopyFiles@2
+                  displayName: Stage tfplan
+                  inputs:
+                    sourceFolder: terraform/env/prod
+                    contents: tfplan
+                    targetFolder: $(Build.ArtifactStagingDirectory)/prod
+
+                - publish: $(Build.ArtifactStagingDirectory)/prod
+                  artifact: prod-tfplan
+                  displayName: Publish tfplan
+
+  # ── Apply prod (manual approval gate on "prod" environment) ──────────────────
+  - stage: ApplyProd
+    displayName: Apply – prod
+    dependsOn: PlanProd
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      - group: policy-prod-vars
+    jobs:
+      - deployment: ApplyProd
+        displayName: Terraform apply
+        environment: prod   # approval check lives here
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: TerraformInstaller@1
+                  displayName: Install Terraform
+                  inputs:
+                    terraformVersion: $(tfVersion)
+
+                - download: current
+                  artifact: prod-tfplan
+
+                - task: AzureCLI@2
+                  displayName: Terraform init
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cd terraform/env/prod
+                      terraform init \
+                        -backend-config="resource_group_name=$(BACKEND_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(BACKEND_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(BACKEND_CONTAINER)" \
+                        -backend-config="key=policy/prod.tfstate"
+
+                - task: AzureCLI@2
+                  displayName: Terraform apply
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    addSpnToEnvironment: true
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_OIDC_TOKEN=$idToken
+                      export ARM_TENANT_ID=$tenantId
+                      export ARM_USE_OIDC=true
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      cp $(Pipeline.Workspace)/prod-tfplan/tfplan terraform/env/prod/tfplan
+                      cd terraform/env/prod
+                      terraform apply -auto-approve tfplan
